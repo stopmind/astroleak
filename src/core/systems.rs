@@ -5,7 +5,9 @@ use std::{
     rc::Rc,
 };
 
-pub struct SystemResult;
+pub struct SystemError;
+
+pub type SystemResult<T = ()> = Result<T, SystemError>;
 
 pub trait IntoSystem<M> {
     fn into_system(self, res: &Resources) -> System;

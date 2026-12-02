@@ -3,6 +3,7 @@ use crate::core::{
     systems::{IntoSystem, Systems},
 };
 
+mod inject;
 mod resources;
 mod systems;
 
