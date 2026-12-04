@@ -15,3 +15,7 @@ features = ["log-rs"]
 
 [dependencies.stop-log]
 git = "https://github.com/stopmind/stop-log"
+
+[profile.dev]
+debug = 2
+opt-level = 0

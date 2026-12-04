@@ -1,7 +1,8 @@
-use crate::core::resources::Resources;
+use crate::core::{execution::CommandsRecorder, resources::Resources};
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    mem,
     ops::Deref,
     rc::Rc,
     slice,
@@ -16,11 +17,11 @@ pub type SystemResult<T = ()> = Result<T, SystemError>;
 
 pub trait IntoSystem<M> {
     fn into_system(self, res: &Resources) -> System;
-    fn with_group<G: 'static>(self) -> WithGroup<Self>
+    fn with_group(self, group: impl Any) -> WithGroup<Self>
     where
         Self: Sized,
     {
-        WithGroup(self, TypeId::of::<G>())
+        WithGroup(self, group.type_id())
     }
 }
 
@@ -60,7 +61,7 @@ impl System {
 }
 
 #[derive(Default)]
-pub(super) struct Systems {
+pub struct Systems {
     systems: Vec<System>,
     groups: BTreeMap<TypeId, Vec<usize>>,
     active: ActiveSystems,
@@ -89,38 +90,26 @@ impl Systems {
     }
 
     pub fn set_active_groups(&mut self, active_groups: BTreeSet<TypeId>) {
-        // deactivate
-        for group in self.active_groups.difference(&active_groups) {
-            let Some(systems) = self.groups.get(group) else {
-                continue;
-            };
-            for system in systems {
-                let system = &mut self.systems[*system];
-                let active = system.active_groups == system.groups.len();
-
-                system.active_groups -= 1;
-                if active {
-                    system.deactivate(&mut self.active);
-                }
-            }
+        let current_groups = mem::take(&mut self.active_groups);
+        for group in current_groups.difference(&active_groups) {
+            self.disable_group_inner(group);
         }
 
-        // activate
-        for group in active_groups.difference(&self.active_groups) {
-            let Some(systems) = self.groups.get(group) else {
-                continue;
-            };
-            for system in systems {
-                let system = &mut self.systems[*system];
-
-                system.active_groups += 1;
-                if system.active_groups == system.groups.len() {
-                    system.activate(&mut self.active);
-                }
-            }
+        for group in active_groups.difference(&current_groups) {
+            self.enable_group_inner(group);
         }
 
         self.active_groups = active_groups;
+    }
+
+    pub fn enable_group(&mut self, group: TypeId) {
+        self.enable_group_inner(&group);
+        self.active_groups.insert(group);
+    }
+
+    pub fn disable_group(&mut self, group: TypeId) {
+        self.disable_group_inner(&group);
+        self.active_groups.remove(&group);
     }
 
     pub fn get_listeners<E: 'static>(&self) -> Option<ListenersIter<'_, E>> {
@@ -130,13 +119,41 @@ impl Systems {
                 .iter()
         })
     }
+
+    fn enable_group_inner(&mut self, group: &TypeId) {
+        let Some(systems) = self.groups.get(group) else {
+            return;
+        };
+        for system in systems {
+            let system = &mut self.systems[*system];
+
+            system.active_groups += 1;
+            if system.active_groups == system.groups.len() {
+                system.activate(&mut self.active);
+            }
+        }
+    }
+
+    fn disable_group_inner(&mut self, group: &TypeId) {
+        let Some(systems) = self.groups.get(group) else {
+            return;
+        };
+        for system in systems {
+            let system = &mut self.systems[*system];
+            if system.active_groups == system.groups.len() {
+                system.deactivate(&mut self.active);
+            }
+
+            system.active_groups -= 1;
+        }
+    }
 }
 
 pub trait InvokableListener<E> {
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn invoke(&self, event: &E) -> SystemResult;
+    unsafe fn invoke(&self, event: &E, recorder: &mut CommandsRecorder) -> SystemResult;
 }
 
 trait ActivableListener {
@@ -150,12 +167,12 @@ pub(super) trait Listener: 'static {
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn invoke(&self, event: &Self::Event) -> SystemResult;
+    unsafe fn invoke(&self, event: &Self::Event, recorder: &mut CommandsRecorder) -> SystemResult;
 }
 
 impl<L: Listener> InvokableListener<L::Event> for L {
-    unsafe fn invoke(&self, event: &L::Event) -> SystemResult {
-        unsafe { Listener::invoke(self, event) }
+    unsafe fn invoke(&self, event: &L::Event, recorder: &mut CommandsRecorder) -> SystemResult {
+        unsafe { Listener::invoke(self, event, recorder) }
     }
 }
 
@@ -212,15 +229,6 @@ impl<E> Listeners<E> {
             .iter()
             .position(|(_, current)| Rc::ptr_eq(current, listener))
             .map(|index| self.inner.remove(index));
-    }
-
-    /// # Safety
-    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
-    /// So they must not be borrowed, when calling this function.
-    pub unsafe fn invoke(&self, idx: usize, event: &E) -> Option<SystemResult> {
-        self.inner
-            .get(idx)
-            .map(|(_, val)| unsafe { val.invoke(event) })
     }
 
     fn iter(&self) -> ListenersIter<'_, E> {

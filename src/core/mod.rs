@@ -1,14 +1,15 @@
-use crate::core::{
-    resources::Resources,
-    systems::{IntoSystem, Systems},
-};
+use crate::core::{resources::Resources, systems::Systems};
+use std::any::{Any, TypeId};
+
 mod execution;
 mod inject;
 mod resources;
 mod systems;
+mod tests;
 
-pub use execution::run_game;
-pub use systems::SystemResult;
+pub use execution::{Commands, FnCommand, FrameFn, run_game};
+pub use inject::Res;
+pub use systems::{IntoSystem, SystemResult};
 
 #[derive(Default)]
 pub struct Game {
@@ -31,6 +32,16 @@ impl Game {
 
     pub fn add_module<M: GameModule>(&mut self, module: M) -> &mut Self {
         module.setup(self);
+        self
+    }
+
+    pub fn enable_group(&mut self, group: impl Any) -> &mut Self {
+        self.systems.enable_group(group.type_id());
+        self
+    }
+
+    pub fn disable_group(&mut self, group: impl Any) -> &mut Self {
+        self.systems.disable_group(group.type_id());
         self
     }
 }
