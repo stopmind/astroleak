@@ -8,6 +8,9 @@ use std::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
+use std::rc::Rc;
+use crate::core::execution::FnCommand;
+use crate::core::resources::ResCell;
 
 pub struct Res<'a, T>(&'a mut T);
 
@@ -68,7 +71,7 @@ where
     }
 }
 
-impl<F> FrameFn for F
+impl<F> FrameFn<fn() -> SystemResult> for F
 where
     F: Fn() -> SystemResult + 'static,
 {
@@ -83,6 +86,19 @@ where
     }
 }
 
+impl<F> FnCommand<fn() -> SystemResult> for F
+where
+    F: FnOnce() -> SystemResult + 'static,
+{
+    type Cache = ();
+
+    fn new_cache(_: &Resources) -> Self::Cache {}
+
+    unsafe fn run(self, _: &Self::Cache) -> SystemResult {
+        self()
+    }
+}
+
 macro_rules! impl_injected {
     ($($t:ident),+) => {
         impl<F, E, $($t),+> IntoSystem<fn(&E, $(Res<$t>),+) -> SystemResult> for F
@@ -93,9 +109,7 @@ macro_rules! impl_injected {
         {
             #[allow(non_snake_case)]
             fn into_system(self, res: &Resources) -> System {
-                const {
-                    check_borrows([$(TypeId::of::<$t>()),+]);
-                }
+                const { check_borrows([$(TypeId::of::<$t>()),+]); }
 
                 $(let ${ concat(_, $t) } = res.get_or_panic();)+
 
@@ -109,6 +123,48 @@ macro_rules! impl_injected {
                 });
 
                 System::from_listener(listener)
+            }
+        }
+
+        impl<F, $($t),+> FrameFn<fn($(Res<$t>),+) -> SystemResult> for F
+        where
+            F: Fn($(Res<$t>),+) -> SystemResult + 'static,
+            $($t: 'static),+
+        {
+            type Prepared = (F, $(Rc<ResCell<$t>>),+);
+
+            fn prepare(self, res: &Resources) -> Self::Prepared {
+                const { check_borrows([$(TypeId::of::<$t>()),+]); }
+                (self, $(res.get_or_panic::<$t>()),+)
+            }
+
+            #[allow(non_snake_case)]
+            unsafe fn run(prepared: &Self::Prepared) -> SystemResult {
+                let (fun, $(${ concat(_, $t) }),+) = prepared;
+                fun(
+                    $(Res(unsafe {${ concat(_, $t) }.get_mut()})),+
+                )
+            }
+        }
+
+        impl<F, $($t),+> FnCommand<fn($(Res<$t>),+) -> SystemResult> for F
+        where
+            F: FnOnce($(Res<$t>),+) -> SystemResult + 'static,
+            $($t: 'static),+
+        {
+            type Cache = ($(Rc<ResCell<$t>>),+);
+
+            fn new_cache(res: &Resources) -> Self::Cache {
+                const { check_borrows([$(TypeId::of::<$t>()),+]); }
+                ($(res.get_or_panic::<$t>()),+)
+            }
+
+            #[allow(non_snake_case)]
+            unsafe fn run(self, cache: &Self::Cache) -> SystemResult {
+                let ($(${ concat(_, $t) }),+) = cache;
+                self(
+                    $(Res(unsafe {${ concat(_, $t) }.get_mut()})),+
+                )
             }
         }
     };

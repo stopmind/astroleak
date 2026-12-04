@@ -10,8 +10,9 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     vec,
 };
+use std::marker::PhantomData;
 
-pub trait FrameFn {
+pub trait FrameFn<M> {
     type Prepared: 'static;
 
     fn prepare(self, res: &Resources) -> Self::Prepared;
@@ -21,7 +22,7 @@ pub trait FrameFn {
     unsafe fn run(prepared: &Self::Prepared) -> SystemResult;
 }
 
-pub trait FnCommand {
+pub trait FnCommand<M> {
     type Cache: 'static;
 
     fn new_cache(res: &Resources) -> Self::Cache;
@@ -39,12 +40,13 @@ trait DynFnCommand {
     unsafe fn run(self: Box<Self>, cache: &mut CommandsCache, res: &Resources) -> SystemResult;
 }
 
-impl<F: FnCommand> DynFnCommand for F {
+struct SpecializedFnCommand<F, M>(F, PhantomData<M>);
+impl<F: FnCommand<M>, M> DynFnCommand for SpecializedFnCommand<F, M> {
     unsafe fn run(self: Box<Self>, cache: &mut CommandsCache, res: &Resources) -> SystemResult {
         match cache.entry(TypeId::of::<F::Cache>()) {
             Entry::Vacant(vacant) => {
                 let cache = F::new_cache(res);
-                let res = unsafe { (*self).run(&cache) };
+                let res = unsafe { (*self).0.run(&cache) };
                 vacant.insert(Box::new(cache));
                 res
             }
@@ -53,13 +55,13 @@ impl<F: FnCommand> DynFnCommand for F {
                     .get()
                     .downcast_ref()
                     .expect("invalid commands cache");
-                unsafe { (*self).run(cache) }
+                unsafe { (*self).0.run(cache) }
             }
         }
     }
 }
 
-pub fn run_game<F: FrameFn>(base: impl GameModule, frame: F) {
+pub fn run_game<F: FrameFn<M>, M>(base: impl GameModule, frame: F) {
     let mut game = Game::default();
     game.add_module(base);
 
@@ -71,7 +73,7 @@ pub fn run_game<F: FrameFn>(base: impl GameModule, frame: F) {
         tasks.push(Task::from_action(TaskAction::Frame));
 
         if let Some(task) = tasks.last_mut() {
-            match unsafe { task.run::<F>(&game, &mut cache, &frame) } {
+            match unsafe { task.run::<F, M>(&game, &mut cache, &frame) } {
                 Some(new_task) => tasks.push(new_task),
                 None => {
                     tasks.pop();
@@ -94,7 +96,7 @@ impl<'a> Task<'a> {
         }
     }
 
-    unsafe fn run<'g, F: FrameFn>(
+    unsafe fn run<'g, F: FrameFn<M>, M>(
         &mut self,
         game: &'g Game,
         cache: &mut CommandsCache,
@@ -161,7 +163,7 @@ struct EventExecutor<'a, E> {
     listeners: ListenersIter<'a, E>,
 }
 
-impl<'a, E: FrameFn> DynEventExecutor for EventExecutor<'a, E> {
+impl<'a, E> DynEventExecutor for EventExecutor<'a, E> {
     unsafe fn run<'b>(&mut self, game: &'b Game) -> Option<CommandsRecorder<'b>> {
         for listener in self.listeners.by_ref() {
             let recorder = CommandsRecorder::new(game);

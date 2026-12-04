@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-pub(super) struct ResCell<R>(UnsafeCell<R>);
+pub struct ResCell<R>(UnsafeCell<R>);
 
 impl<R> ResCell<R> {
     fn new(inner: R) -> Self {
