@@ -1,4 +1,5 @@
 use crate::core::{
+    execution::FrameFn,
     resources::Resources,
     systems::{IntoSystem, Listener, System, SystemResult},
 };
@@ -38,7 +39,7 @@ where
 {
     type Event = E;
 
-    fn invoke(&self, event: &Self::Event) -> SystemResult {
+    unsafe fn invoke(&self, event: &Self::Event) -> SystemResult {
         self.0(event)
     }
 }
@@ -67,7 +68,22 @@ where
     }
 }
 
-macro_rules! impl_injected_system {
+impl<F> FrameFn for F
+where
+    F: Fn() -> SystemResult + 'static,
+{
+    type Prepared = F;
+
+    fn prepare(self, _: &Resources) -> Self::Prepared {
+        self
+    }
+
+    unsafe fn run(prepared: &Self::Prepared) -> SystemResult {
+        prepared()
+    }
+}
+
+macro_rules! impl_injected {
     ($($t:ident),+) => {
         impl<F, E, $($t),+> IntoSystem<fn(&E, $(Res<$t>),+) -> SystemResult> for F
         where
@@ -83,6 +99,8 @@ macro_rules! impl_injected_system {
 
                 $(let ${ concat(_, $t) } = res.get_or_panic();)+
 
+                // SAFETY: provided resources must not be borrowed when listener invoked, so we can borrow them.
+                // And check_borrows() checks that system not borrow resources twice
                 let listener = FnListener::new(move |e: &E| {
                     self(
                         e,
@@ -96,10 +114,10 @@ macro_rules! impl_injected_system {
     };
 }
 
-impl_injected_system!(R1);
-impl_injected_system!(R1, R2);
-impl_injected_system!(R1, R2, R3);
-impl_injected_system!(R1, R2, R3, R4);
-impl_injected_system!(R1, R2, R3, R4, R5);
-impl_injected_system!(R1, R2, R3, R4, R5, R6);
-impl_injected_system!(R1, R2, R3, R4, R5, R6, R7);
+impl_injected!(R1);
+impl_injected!(R1, R2);
+impl_injected!(R1, R2, R3);
+impl_injected!(R1, R2, R3, R4);
+impl_injected!(R1, R2, R3, R4, R5);
+impl_injected!(R1, R2, R3, R4, R5, R6);
+impl_injected!(R1, R2, R3, R4, R5, R6, R7);

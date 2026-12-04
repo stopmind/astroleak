@@ -2,19 +2,39 @@ use crate::core::resources::Resources;
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    ops::Deref,
     rc::Rc,
+    slice,
 };
+use thiserror::Error;
 
+#[derive(Error, Debug)]
+#[error("system error")]
 pub struct SystemError;
 
 pub type SystemResult<T = ()> = Result<T, SystemError>;
 
 pub trait IntoSystem<M> {
     fn into_system(self, res: &Resources) -> System;
+    fn with_group<G: 'static>(self) -> WithGroup<Self>
+    where
+        Self: Sized,
+    {
+        WithGroup(self, TypeId::of::<G>())
+    }
+}
+
+pub struct WithGroup<S>(S, TypeId);
+impl<M, S: IntoSystem<M>> IntoSystem<M> for WithGroup<S> {
+    fn into_system(self, res: &Resources) -> System {
+        let mut system = self.0.into_system(res);
+        system.groups.push(self.1);
+        system
+    }
 }
 
 pub struct System {
-    order: i32,
+    pub(super) order: i32,
     groups: Vec<TypeId>,
     active_groups: usize,
     listener: Rc<dyn ActivableListener>,
@@ -103,15 +123,20 @@ impl Systems {
         self.active_groups = active_groups;
     }
 
-    pub fn get_listeners<E: 'static>(&self) -> Option<&Listeners<E>> {
-        self.active
-            .get(&TypeId::of::<E>())
-            .map(|l| l.downcast_ref().expect(INVALID_SYSTEMS_MSG))
+    pub fn get_listeners<E: 'static>(&self) -> Option<ListenersIter<'_, E>> {
+        self.active.get(&TypeId::of::<E>()).map(|l| {
+            l.downcast_ref::<Listeners<E>>()
+                .expect(INVALID_SYSTEMS_MSG)
+                .iter()
+        })
     }
 }
 
-trait InvokableListener<E> {
-    fn invoke(&self, event: &E) -> SystemResult;
+pub trait InvokableListener<E> {
+    /// # Safety
+    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
+    /// So they must not be borrowed, when calling this function.
+    unsafe fn invoke(&self, event: &E) -> SystemResult;
 }
 
 trait ActivableListener {
@@ -121,12 +146,16 @@ trait ActivableListener {
 
 pub(super) trait Listener: 'static {
     type Event: 'static;
-    fn invoke(&self, event: &Self::Event) -> SystemResult;
+
+    /// # Safety
+    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
+    /// So they must not be borrowed, when calling this function.
+    unsafe fn invoke(&self, event: &Self::Event) -> SystemResult;
 }
 
 impl<L: Listener> InvokableListener<L::Event> for L {
-    fn invoke(&self, event: &L::Event) -> SystemResult {
-        Listener::invoke(self, event)
+    unsafe fn invoke(&self, event: &L::Event) -> SystemResult {
+        unsafe { Listener::invoke(self, event) }
     }
 }
 
@@ -162,7 +191,7 @@ type ActiveSystems = BTreeMap<TypeId, Box<dyn Any>>;
 
 const INVALID_SYSTEMS_MSG: &str = "invalid ActiveSystems state";
 
-pub(super) struct Listeners<E> {
+struct Listeners<E> {
     inner: Vec<(i32, Rc<dyn InvokableListener<E>>)>,
 }
 
@@ -185,7 +214,29 @@ impl<E> Listeners<E> {
             .map(|index| self.inner.remove(index));
     }
 
-    pub fn invoke(&self, idx: usize, event: &E) -> Option<SystemResult> {
-        self.inner.get(idx).map(|(_, val)| val.invoke(event))
+    /// # Safety
+    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
+    /// So they must not be borrowed, when calling this function.
+    pub unsafe fn invoke(&self, idx: usize, event: &E) -> Option<SystemResult> {
+        self.inner
+            .get(idx)
+            .map(|(_, val)| unsafe { val.invoke(event) })
+    }
+
+    fn iter(&self) -> ListenersIter<'_, E> {
+        ListenersIter {
+            inner: self.inner.iter(),
+        }
+    }
+}
+
+pub struct ListenersIter<'a, E> {
+    inner: slice::Iter<'a, (i32, Rc<dyn InvokableListener<E>>)>,
+}
+
+impl<'a, E> Iterator for ListenersIter<'a, E> {
+    type Item = &'a dyn InvokableListener<E>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|(_, listener)| listener.deref())
     }
 }
