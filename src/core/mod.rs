@@ -7,9 +7,9 @@ mod resources;
 mod systems;
 mod tests;
 
-pub use execution::{Commands, FnCommand, FrameFn, run_game};
-pub use inject::Res;
-pub use systems::{IntoSystem, SystemResult};
+pub use execution::{Command, Commands, run_game, run_game_sync};
+pub use inject::{Res, SystemArg, SystemArgsTuple};
+pub use systems::{System, SystemResult};
 
 #[derive(Default)]
 pub struct Game {
@@ -23,7 +23,11 @@ impl Game {
         self
     }
 
-    pub fn add_system<M>(&mut self, order: i32, system: impl IntoSystem<M>) -> &mut Self {
+    pub fn add_system<M: 'static>(
+        &mut self,
+        order: i32,
+        system: impl System<M> + 'static,
+    ) -> &mut Self {
         let mut system = system.into_system(&self.resources);
         system.order = order;
         self.systems.add_system(system);

@@ -1,7 +1,8 @@
-use crate::core::{execution::CommandsRecorder, resources::Resources};
+use crate::core::{execution::Commands, inject::SystemArgsTuple, resources::Resources};
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    marker::PhantomData,
     mem,
     ops::Deref,
     rc::Rc,
@@ -15,8 +16,29 @@ pub struct SystemError;
 
 pub type SystemResult<T = ()> = Result<T, SystemError>;
 
-pub trait IntoSystem<M> {
-    fn into_system(self, res: &Resources) -> System;
+pub trait System<M> {
+    type Args: SystemArgsTuple;
+    type Event;
+
+    fn call<'r, 'g: 'r>(
+        &self,
+        event: &Self::Event,
+        args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>,
+    ) -> SystemResult;
+
+    fn into_system(self, res: &Resources) -> SystemRecord
+    where
+        Self: Sized + 'static,
+        M: 'static,
+    {
+        let listener = FnListener {
+            system: self,
+            cache: Self::Args::make_cache(res),
+            phantom: PhantomData,
+        };
+        SystemRecord::from_listener(listener)
+    }
+
     fn with_group(self, group: impl Any) -> WithGroup<Self>
     where
         Self: Sized,
@@ -26,23 +48,38 @@ pub trait IntoSystem<M> {
 }
 
 pub struct WithGroup<S>(S, TypeId);
-impl<M, S: IntoSystem<M>> IntoSystem<M> for WithGroup<S> {
-    fn into_system(self, res: &Resources) -> System {
+impl<M, S: System<M>> System<M> for WithGroup<S>
+where
+    S: 'static,
+    M: 'static,
+{
+    type Args = S::Args;
+    type Event = S::Event;
+
+    fn call<'r, 'g: 'r>(
+        &self,
+        event: &S::Event,
+        args: <S::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>,
+    ) -> SystemResult {
+        self.0.call(event, args)
+    }
+
+    fn into_system(self, res: &Resources) -> SystemRecord {
         let mut system = self.0.into_system(res);
         system.groups.push(self.1);
         system
     }
 }
 
-pub struct System {
+pub struct SystemRecord {
     pub(super) order: i32,
     groups: Vec<TypeId>,
     active_groups: usize,
     listener: Rc<dyn ActivableListener>,
 }
 
-impl System {
-    pub(super) fn from_listener<L: Listener>(listener: L) -> Self {
+impl SystemRecord {
+    fn from_listener<L: Listener>(listener: L) -> Self {
         Self {
             order: 0,
             groups: vec![],
@@ -62,7 +99,7 @@ impl System {
 
 #[derive(Default)]
 pub struct Systems {
-    systems: Vec<System>,
+    systems: Vec<SystemRecord>,
     groups: BTreeMap<TypeId, Vec<usize>>,
     active: ActiveSystems,
 
@@ -70,7 +107,7 @@ pub struct Systems {
 }
 
 impl Systems {
-    pub fn add_system(&mut self, mut system: System) {
+    pub fn add_system(&mut self, mut system: SystemRecord) {
         let idx = self.systems.len();
 
         system.active_groups = 0;
@@ -149,11 +186,11 @@ impl Systems {
     }
 }
 
-pub trait InvokableListener<E> {
+pub trait CallableListener<E> {
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn invoke(&self, event: &E, recorder: &mut CommandsRecorder) -> SystemResult;
+    unsafe fn call<'r, 'g, 's>(&self, event: &E, recorder: Commands<'r, 'g, 's>) -> SystemResult;
 }
 
 trait ActivableListener {
@@ -162,17 +199,25 @@ trait ActivableListener {
 }
 
 pub(super) trait Listener: 'static {
-    type Event: 'static;
+    type Event;
 
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn invoke(&self, event: &Self::Event, recorder: &mut CommandsRecorder) -> SystemResult;
+    unsafe fn call<'r, 'g, 's>(
+        &self,
+        event: &Self::Event,
+        recorder: Commands<'r, 'g, 's>,
+    ) -> SystemResult;
 }
 
-impl<L: Listener> InvokableListener<L::Event> for L {
-    unsafe fn invoke(&self, event: &L::Event, recorder: &mut CommandsRecorder) -> SystemResult {
-        unsafe { Listener::invoke(self, event, recorder) }
+impl<L: Listener> CallableListener<L::Event> for L {
+    unsafe fn call<'r, 'g, 's>(
+        &self,
+        event: &L::Event,
+        recorder: Commands<'r, 'g, 's>,
+    ) -> SystemResult {
+        unsafe { Listener::call(self, event, recorder) }
     }
 }
 
@@ -198,8 +243,27 @@ impl<L: Listener> ActivableListener for L {
                 .downcast_mut::<Listeners<L::Event>>()
                 .expect(INVALID_SYSTEMS_MSG);
 
-            listeners.remove(&(self as Rc<dyn InvokableListener<L::Event>>));
+            listeners.remove(&(self as Rc<dyn CallableListener<L::Event>>));
         }
+    }
+}
+
+struct FnListener<S: System<M>, M> {
+    system: S,
+    cache: <S::Args as SystemArgsTuple>::Cache,
+    phantom: PhantomData<M>,
+}
+
+impl<S: System<M> + 'static, M: 'static> Listener for FnListener<S, M> {
+    type Event = S::Event;
+
+    unsafe fn call<'r, 'g, 's>(
+        &self,
+        event: &Self::Event,
+        recorder: Commands<'r, 'g, 's>,
+    ) -> SystemResult {
+        let args = unsafe { S::Args::get(&self.cache, recorder) };
+        self.system.call(event, args)
     }
 }
 
@@ -209,22 +273,22 @@ type ActiveSystems = BTreeMap<TypeId, Box<dyn Any>>;
 const INVALID_SYSTEMS_MSG: &str = "invalid ActiveSystems state";
 
 struct Listeners<E> {
-    inner: Vec<(i32, Rc<dyn InvokableListener<E>>)>,
+    inner: Vec<(i32, Rc<dyn CallableListener<E>>)>,
 }
 
 impl<E> Listeners<E> {
-    fn with(order: i32, listener: Rc<dyn InvokableListener<E>>) -> Self {
+    fn with(order: i32, listener: Rc<dyn CallableListener<E>>) -> Self {
         Self {
             inner: vec![(order, listener)],
         }
     }
 
-    fn add(&mut self, order: i32, listener: Rc<dyn InvokableListener<E>>) {
+    fn add(&mut self, order: i32, listener: Rc<dyn CallableListener<E>>) {
         let (Ok(idx) | Err(idx)) = self.inner.binary_search_by_key(&order, |&(order, _)| order);
         self.inner.insert(idx, (order, listener));
     }
 
-    fn remove(&mut self, listener: &Rc<dyn InvokableListener<E>>) {
+    fn remove(&mut self, listener: &Rc<dyn CallableListener<E>>) {
         self.inner
             .iter()
             .position(|(_, current)| Rc::ptr_eq(current, listener))
@@ -239,11 +303,11 @@ impl<E> Listeners<E> {
 }
 
 pub struct ListenersIter<'a, E> {
-    inner: slice::Iter<'a, (i32, Rc<dyn InvokableListener<E>>)>,
+    inner: slice::Iter<'a, (i32, Rc<dyn CallableListener<E>>)>,
 }
 
 impl<'a, E> Iterator for ListenersIter<'a, E> {
-    type Item = &'a dyn InvokableListener<E>;
+    type Item = &'a dyn CallableListener<E>;
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next().map(|(_, listener)| listener.deref())
     }

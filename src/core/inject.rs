@@ -1,11 +1,15 @@
+#![allow(future_incompatible)]
+
 use crate::core::{
-    execution::{Commands, CommandsRecorder, FnCommand, FrameFn},
+    execution::{Command, Commands},
     resources::{ResCell, Resources},
-    systems::{IntoSystem, Listener, System, SystemResult},
+    systems::{Listener, System, SystemResult},
 };
 use std::{
     any::TypeId,
     marker::PhantomData,
+    mem,
+    mem::MaybeUninit,
     ops::{Deref, DerefMut},
     rc::Rc,
 };
@@ -26,24 +30,6 @@ impl<T> DerefMut for Res<'_, T> {
     }
 }
 
-struct FnListener<F, E>(F, PhantomData<E>);
-impl<F, E> FnListener<F, E> {
-    fn new(f: F) -> Self {
-        Self(f, PhantomData)
-    }
-}
-
-impl<F, E> Listener for FnListener<F, E>
-where
-    F: Fn(&E, &mut CommandsRecorder) -> SystemResult + 'static,
-    E: 'static,
-{
-    type Event = E;
-
-    unsafe fn invoke(&self, event: &Self::Event, recorder: &mut CommandsRecorder) -> SystemResult {
-        self.0(event, recorder)
-    }
-}
 const fn check_borrows<const N: usize>(ids: [TypeId; N]) {
     if N == 0 {
         return;
@@ -62,154 +48,162 @@ const fn check_borrows<const N: usize>(ids: [TypeId; N]) {
     }
 }
 
+pub trait IntoSystemResult {
+    fn into_system_result(self) -> SystemResult;
+}
+
+impl IntoSystemResult for () {
+    fn into_system_result(self) -> SystemResult {
+        Ok(())
+    }
+}
+
+impl IntoSystemResult for SystemResult {
+    fn into_system_result(self) -> SystemResult {
+        self
+    }
+}
+
+pub trait SystemArg {
+    type Value<'c, 'r, 'g: 'r, 's>;
+    type Cache: 'static;
+    type Borrow: 'static;
+
+    fn make_cache(res: &Resources) -> Self::Cache;
+    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+        cache: &'c Self::Cache,
+        commands: &mut MaybeUninit<Commands<'r, 'g, 's>>,
+    ) -> Self::Value<'c, 'r, 'g, 's>;
+}
+
+impl<R: 'static> SystemArg for Res<'_, R> {
+    type Value<'c, 'r, 'g: 'r, 's> = Res<'c, R>;
+    type Cache = Rc<ResCell<R>>;
+    type Borrow = R;
+
+    fn make_cache(res: &Resources) -> Self::Cache {
+        res.get_or_panic()
+    }
+
+    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+        cache: &'c Self::Cache,
+        _: &mut MaybeUninit<Commands<'r, 'g, 's>>,
+    ) -> Self::Value<'c, 'r, 'g, 's> {
+        Res(unsafe { cache.get_mut() })
+    }
+}
+
+impl SystemArg for Commands<'_, '_, '_> {
+    type Value<'c, 'r, 'g: 'r, 's> = Commands<'r, 'g, 's>;
+    type Cache = ();
+    type Borrow = Commands<'static, 'static, 'static>;
+
+    fn make_cache(_res: &Resources) -> Self::Cache {}
+    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+        _: &'c Self::Cache,
+        commands: &mut MaybeUninit<Commands<'r, 'g, 's>>,
+    ) -> Self::Value<'c, 'r, 'g, 's> {
+        let commands = mem::replace(commands, MaybeUninit::uninit());
+        unsafe { commands.assume_init() }
+    }
+}
+
+pub trait SystemArgsTuple {
+    type Cache: 'static;
+    type Value<'c, 'r, 'g: 'r, 's>;
+
+    fn make_cache(res: &Resources) -> Self::Cache;
+    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+        cache: &'c Self::Cache,
+        commands: Commands<'r, 'g, 's>,
+    ) -> Self::Value<'c, 'r, 'g, 's>;
+}
+
 macro_rules! impl_injected {
     ($($t:ident),*) => {
-        impl<F, E, $($t),*> IntoSystem<fn(&E, $(Res<$t>),*) -> SystemResult> for F
-        where
-            F: Fn(&E, $(Res<$t>),*) -> SystemResult + 'static,
-            E: 'static,
-            $($t: 'static),*
+        #[allow(clippy::unused_unit)]
+        impl<$($t: SystemArg),*> SystemArgsTuple for ($($t),*)
         {
-            #[allow(non_snake_case)]
-            fn into_system(self, res: &Resources) -> System {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
+            type Cache = ($(<$t as SystemArg>::Cache),*);
+            type Value<'c, 'r, 'g: 'r, 's> = ($(<$t as SystemArg>::Value<'c, 'r, 'g, 's>),*);
 
-                $(let $ { concat(_, $t) } = res.get_or_panic();)*
-
-                // SAFETY: provided resources must not be borrowed when listener invoked, so we can borrow them.
-                // And check_borrows() checks that system not borrow resources twice
-                let listener = FnListener::new(move |event: &E, recorder: &mut CommandsRecorder| {
-                    self(
-                        event,
-                        $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                    )
-                });
-
-                System::from_listener(listener)
-            }
-        }
-
-        impl<F, E, $($t),*> IntoSystem<fn(&E, Commands, $(Res<$t>),*) -> SystemResult> for F
-        where
-            F: Fn(&E, Commands, $(Res<$t>),*) -> SystemResult + 'static,
-            E: 'static,
-            $($t: 'static),*
-        {
-            #[allow(non_snake_case)]
-            fn into_system(self, res: &Resources) -> System {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
-
-                $(let $ { concat(_, $t) } = res.get_or_panic();)*
-
-                // SAFETY: provided resources must not be borrowed when listener invoked, so we can borrow them.
-                // And check_borrows() checks that system not borrow resources twice
-                let listener = FnListener::new(move |event: &E, recorder: &mut CommandsRecorder| {
-                    self(
-                        event,
-                        Commands(recorder),
-                        $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                    )
-                });
-
-                System::from_listener(listener)
-            }
-        }
-
-        impl<F, $($t),*> FrameFn<fn($(Res<$t>),*) -> SystemResult> for F
-        where
-            F: Fn($(Res<$t>),*) -> SystemResult + 'static,
-            $($t: 'static),*
-        {
-            type Prepared = (F, $(Rc<ResCell<$t>>),*);
-
-            fn prepare(self, res: &Resources) -> Self::Prepared {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
-                (self, $(res.get_or_panic::<$t>()),*)
+            fn make_cache(res: &Resources) -> Self::Cache {
+                const { check_borrows([$(TypeId::of::<<$t as SystemArg>::Borrow>()),*]); }
+                ($(<$t as SystemArg>::make_cache(res)),*)
             }
 
             #[allow(non_snake_case)]
-            unsafe fn run(prepared: &Self::Prepared, recorder: &mut CommandsRecorder) -> SystemResult {
-                let (fun, $($ { concat(_, $t) }),*) = prepared;
-                fun(
-                    $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                )
-            }
-        }
-
-        impl<F, $($t),*> FrameFn<fn(Commands, $(Res<$t>),*) -> SystemResult> for F
-        where
-            F: Fn(Commands, $(Res<$t>),*) -> SystemResult + 'static,
-            $($t: 'static),*
-        {
-            type Prepared = (F, $(Rc<ResCell<$t>>),*);
-
-            fn prepare(self, res: &Resources) -> Self::Prepared {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
-                (self, $(res.get_or_panic::<$t>()),*)
-            }
-
-            #[allow(non_snake_case)]
-            unsafe fn run(prepared: &Self::Prepared, recorder: &mut CommandsRecorder) -> SystemResult {
-                let (fun, $($ { concat(_, $t) }),*) = prepared;
-                fun(
-                    Commands(recorder),
-                    $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                )
-            }
-        }
-
-        impl<F, $($t),*> FnCommand<fn($(Res<$t>),*) -> SystemResult> for F
-        where
-            F: FnOnce($(Res<$t>),*) -> SystemResult + 'static,
-            $($t: 'static),*
-        {
-            type Cache = ($(Rc<ResCell<$t>>),*);
-
-            #[allow(clippy::unused_unit)]
-            fn new_cache(res: &Resources) -> Self::Cache {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
-                ($(res.get_or_panic::<$t>()),*)
-            }
-
-            #[allow(non_snake_case)]
-            unsafe fn run(self, cache: &Self::Cache, recorder: &mut CommandsRecorder) -> SystemResult {
+            unsafe fn get<'c, 'r, 'g: 'r, 's>(cache: &'c Self::Cache, commands: Commands<'r, 'g, 's>) -> Self::Value<'c, 'r, 'g, 's> {
+                let mut commands = MaybeUninit::new(commands);
                 let ($($ { concat(_, $t) }),*) = cache;
-                self(
-                    $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                )
+
+                unsafe {(
+                    $(<$t as SystemArg>::get($ { concat(_, $t) }, &mut commands)),*
+                )}
             }
         }
 
-        impl<F, $($t),*> FnCommand<fn(Commands, $(Res<$t>),*) -> SystemResult> for F
+        impl<F, R: IntoSystemResult, $($t: SystemArg),*> System<fn($($t),*) -> R> for F
         where
-            F: FnOnce(Commands, $(Res<$t>),*) -> SystemResult + 'static,
-            $($t: 'static),*
+            F: Fn($($t),*) -> R,
+            F: for<'a> Fn($(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
         {
-            type Cache = ($(Rc<ResCell<$t>>),*);
-
-            #[allow(clippy::unused_unit)]
-            fn new_cache(res: &Resources) -> Self::Cache {
-                const { check_borrows([$(TypeId::of::<$t>()),*]); }
-                ($(res.get_or_panic::<$t>()),*)
-            }
+            type Args = ($($t),*);
+            type Event = ();
 
             #[allow(non_snake_case)]
-            unsafe fn run(self, cache: &Self::Cache, recorder: &mut CommandsRecorder) -> SystemResult {
-                let ($($ { concat(_, $t) }),*) = cache;
-                self(
-                    Commands(recorder),
-                    $(Res(unsafe {$ { concat(_, $t) }.get_mut()})),*
-                )
+            fn call<'r, 'g: 'r>(&self, _: &(), args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
+                // fuck you, compiler
+                #[allow(clippy::useless_transmute)]
+                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+                let ($($ { concat(_, $t) }),*) = args;
+                self($($ { concat(_, $t) }),*).into_system_result()
+            }
+        }
+
+        impl<F, R: IntoSystemResult, E, $($t: SystemArg),*> System<fn(&E, $($t),*) -> R> for F
+        where
+            F: Fn(&E, $($t),*) -> R,
+            F: for<'a> Fn(&E, $(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
+        {
+            type Args = ($($t),*);
+            type Event = E;
+
+            #[allow(non_snake_case)]
+            fn call<'r, 'g: 'r>(&self, event: &E, args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
+                // fuck you, compiler
+                #[allow(clippy::useless_transmute)]
+                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+                let ($($ { concat(_, $t) }),*) = args;
+                self(event, $($ { concat(_, $t) }),*).into_system_result()
+            }
+        }
+
+        impl<F, R: IntoSystemResult, $($t: SystemArg),*> Command<fn($($t),*) -> R> for F
+        where
+            F: FnOnce($($t),*) -> R,
+            F: for<'a> FnOnce($(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
+        {
+            type Args = ($($t),*);
+
+            #[allow(non_snake_case)]
+            fn call<'r, 'g: 'r>(self, args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
+                // fuck you, compiler
+                #[allow(clippy::useless_transmute)]
+                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+                let ($($ { concat(_, $t) }),*) = args;
+                self($($ { concat(_, $t) }),*).into_system_result()
             }
         }
     };
 }
 
 impl_injected!();
-impl_injected!(R1);
-impl_injected!(R1, R2);
-impl_injected!(R1, R2, R3);
-impl_injected!(R1, R2, R3, R4);
-impl_injected!(R1, R2, R3, R4, R5);
-impl_injected!(R1, R2, R3, R4, R5, R6);
-impl_injected!(R1, R2, R3, R4, R5, R6, R7);
+impl_injected!(A1);
+impl_injected!(A1, A);
+impl_injected!(A1, A, A3);
+impl_injected!(A1, A, A3, A4);
+impl_injected!(A1, A, A3, A4, A5);
+impl_injected!(A1, A, A3, A4, A5, A6);
+impl_injected!(A1, A, A3, A4, A5, A6, A8);
+impl_injected!(A1, A, A3, A4, A5, A6, A8, A9);
