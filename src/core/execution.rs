@@ -6,21 +6,18 @@ use crate::core::{
 };
 use log::{error, info};
 use macroquad::window::next_frame;
+use noise::Cache;
 use std::{
     any::{Any, TypeId, type_name},
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     marker::PhantomData,
     vec,
 };
-use noise::Cache;
 
 pub trait Command<M> {
     type Args: SystemArgsTuple;
 
-    fn call<'c, 'r, 'g: 'r, 's>(
-        self,
-        args: <Self::Args as SystemArgsTuple>::Value<'c, 'r, 'g, 's>,
-    ) -> SystemResult;
+    fn call(self, args: <Self::Args as SystemArgsTuple>::Value<'_>) -> SystemResult;
 }
 
 type CommandsCache = BTreeMap<TypeId, Box<dyn Any>>;
@@ -28,11 +25,11 @@ type CommandsCache = BTreeMap<TypeId, Box<dyn Any>>;
 trait DynFnCommand {
     /// # Safety
     /// No resources must be borrowed, while calling this method
-    unsafe fn run<'r, 'g, 's>(
+    unsafe fn run(
         self: Box<Self>,
         cache: &mut CommandsCache,
         res: &Resources,
-        recorder: Commands<'r, 'g, 's>,
+        recorder: Commands<'_>,
     ) -> SystemResult;
 }
 
@@ -41,11 +38,11 @@ impl<F: Command<M>, M> DynFnCommand for SpecializedFnCommand<F, M>
 where
     <F as Command<M>>::Args: 'static,
 {
-    unsafe fn run<'r, 'g, 's>(
+    unsafe fn run(
         self: Box<Self>,
         cache: &mut CommandsCache,
         res: &Resources,
-        recorder: Commands<'r, 'g, 's>,
+        recorder: Commands<'_>,
     ) -> SystemResult {
         match cache.entry(TypeId::of::<F::Args>()) {
             Entry::Vacant(vacant) => {
@@ -73,7 +70,7 @@ struct Executor<F: System<M>, M> {
     frame: F,
     frame_cache: <<F as System<M>>::Args as SystemArgsTuple>::Cache,
     commands_cache: CommandsCache,
-    state: ExecutionState
+    state: ExecutionState,
 }
 
 impl<F: System<M, Event = ()>, M> Executor<F, M> {
@@ -106,7 +103,13 @@ impl<F: System<M, Event = ()>, M> Executor<F, M> {
 
         while let Some(task) = tasks.last_mut() {
             match unsafe {
-                task.run::<F, M>(&self.game, &mut self.commands_cache, &self.frame, &self.frame_cache, &mut self.state)
+                task.run::<F, M>(
+                    &self.game,
+                    &mut self.commands_cache,
+                    &self.frame,
+                    &self.frame_cache,
+                    &mut self.state,
+                )
             } {
                 Some(new_task) => tasks.push(new_task),
                 None => {
@@ -117,7 +120,6 @@ impl<F: System<M, Event = ()>, M> Executor<F, M> {
 
         !self.state.shutdown
     }
-
 }
 
 pub async fn run_game<F: System<M, Event = ()>, M>(base: impl GameModule, frame: F) {
@@ -141,7 +143,7 @@ struct ExecutionState {
 
 struct Task<'g> {
     action: Option<TaskAction<'g>>,
-    commands: vec::IntoIter<CommandRecord<'g>>,
+    commands: vec::IntoIter<CommandRecord>,
 }
 
 impl<'g> Task<'g> {
@@ -161,12 +163,17 @@ impl<'g> Task<'g> {
         state: &'s mut ExecutionState,
     ) -> Option<Task<'g>> {
         use TaskAction::*;
+
         loop {
             if let Some(command) = self.commands.next() {
-                return match command {
-                    CommandRecord::Event(executor) => Some(Task::from_action(Event(executor))),
+                match command {
+                    CommandRecord::Event(executor) => {
+                        if let Some(task) = executor.into_task(game) {
+                            return Some(task);
+                        }
+                    }
                     CommandRecord::FnCommand(command) => {
-                        Some(Task::from_action(FnCommand(command)))
+                        return Some(Task::from_action(FnCommand(command)));
                     }
                 };
             }
@@ -219,11 +226,10 @@ enum TaskAction<'a> {
 }
 
 trait DynEventExecutor {
-    unsafe fn run<'g>(
-        &mut self,
-        game: &'g Game,
-        state: &mut ExecutionState,
-    ) -> Option<Vec<CommandRecord<'g>>>;
+    unsafe fn run(&mut self, game: &Game, state: &mut ExecutionState)
+    -> Option<Vec<CommandRecord>>;
+
+    fn into_task(self: Box<Self>, game: &'_ Game) -> Option<Task<'_>>;
 }
 
 struct EventExecutor<'a, E> {
@@ -231,12 +237,12 @@ struct EventExecutor<'a, E> {
     listeners: ListenersIter<'a, E>,
 }
 
-impl<'a, E> DynEventExecutor for EventExecutor<'a, E> {
-    unsafe fn run<'g>(
+impl<'a, E: 'static> DynEventExecutor for EventExecutor<'a, E> {
+    unsafe fn run(
         &mut self,
-        game: &'g Game,
+        game: &Game,
         state: &mut ExecutionState,
-    ) -> Option<Vec<CommandRecord<'g>>> {
+    ) -> Option<Vec<CommandRecord>> {
         for listener in self.listeners.by_ref() {
             let mut commands = vec![];
             let res = unsafe {
@@ -261,20 +267,30 @@ impl<'a, E> DynEventExecutor for EventExecutor<'a, E> {
 
         None
     }
+
+    fn into_task(mut self: Box<Self>, game: &'_ Game) -> Option<Task<'_>> {
+        game.systems.get_listeners::<E>().map(move |listeners| {
+            let mut this = Box::map(self, |this| EventExecutor {
+                event: this.event,
+                listeners,
+            });
+            Task::from_action(TaskAction::Event(this))
+        })
+    }
 }
 
-enum CommandRecord<'a> {
-    Event(Box<dyn DynEventExecutor + 'a>),
+enum CommandRecord {
+    Event(Box<dyn DynEventExecutor>),
     FnCommand(Box<dyn DynFnCommand>),
 }
 
-pub struct Commands<'r, 'g, 's> {
-    game: &'g Game,
-    state: &'s mut ExecutionState,
-    commands: &'r mut Vec<CommandRecord<'g>>,
+pub struct Commands<'a> {
+    game: &'a Game,
+    state: &'a mut ExecutionState,
+    commands: &'a mut Vec<CommandRecord>,
 }
 
-impl Commands<'_, '_, '_> {
+impl Commands<'_> {
     pub fn shutdown(&mut self) {
         self.state.shutdown = true;
     }
@@ -298,10 +314,11 @@ impl Commands<'_, '_, '_> {
     }
 
     pub fn event(&mut self, event: impl Any) {
-        if let Some(listeners) = self.game.systems.get_listeners() {
-            let executor = EventExecutor { listeners, event };
-            self.commands.push(CommandRecord::Event(Box::new(executor)));
-        }
+        let executor = EventExecutor {
+            listeners: ListenersIter::default(),
+            event,
+        };
+        self.commands.push(CommandRecord::Event(Box::new(executor)));
     }
 
     pub fn command<M: 'static>(&mut self, command: impl Command<M> + 'static) {

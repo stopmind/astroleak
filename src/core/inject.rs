@@ -65,19 +65,19 @@ impl IntoSystemResult for SystemResult {
 }
 
 pub trait SystemArg {
-    type Value<'c, 'r, 'g: 'r, 's>;
+    type Value<'c>;
     type Cache: 'static;
     type Borrow: 'static;
 
     fn make_cache(res: &Resources) -> Self::Cache;
-    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+    unsafe fn get<'c>(
         cache: &'c Self::Cache,
-        commands: &mut MaybeUninit<Commands<'r, 'g, 's>>,
-    ) -> Self::Value<'c, 'r, 'g, 's>;
+        commands: &mut MaybeUninit<Commands<'c>>,
+    ) -> Self::Value<'c>;
 }
 
 impl<R: 'static> SystemArg for Res<'_, R> {
-    type Value<'c, 'r, 'g: 'r, 's> = Res<'c, R>;
+    type Value<'c> = Res<'c, R>;
     type Cache = Rc<ResCell<R>>;
     type Borrow = R;
 
@@ -85,24 +85,24 @@ impl<R: 'static> SystemArg for Res<'_, R> {
         res.get_or_panic()
     }
 
-    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+    unsafe fn get<'c>(
         cache: &'c Self::Cache,
-        _: &mut MaybeUninit<Commands<'r, 'g, 's>>,
-    ) -> Self::Value<'c, 'r, 'g, 's> {
+        _: &mut MaybeUninit<Commands<'c>>,
+    ) -> Self::Value<'c> {
         Res(unsafe { cache.get_mut() })
     }
 }
 
-impl SystemArg for Commands<'_, '_, '_> {
-    type Value<'c, 'r, 'g: 'r, 's> = Commands<'r, 'g, 's>;
+impl SystemArg for Commands<'_> {
+    type Value<'c> = Commands<'c>;
     type Cache = ();
-    type Borrow = Commands<'static, 'static, 'static>;
+    type Borrow = Commands<'static>;
 
     fn make_cache(_res: &Resources) -> Self::Cache {}
-    unsafe fn get<'c, 'r, 'g: 'r, 's>(
+    unsafe fn get<'c>(
         _: &'c Self::Cache,
-        commands: &mut MaybeUninit<Commands<'r, 'g, 's>>,
-    ) -> Self::Value<'c, 'r, 'g, 's> {
+        commands: &mut MaybeUninit<Commands<'c>>,
+    ) -> Self::Value<'c> {
         let commands = mem::replace(commands, MaybeUninit::uninit());
         unsafe { commands.assume_init() }
     }
@@ -110,13 +110,10 @@ impl SystemArg for Commands<'_, '_, '_> {
 
 pub trait SystemArgsTuple {
     type Cache: 'static;
-    type Value<'c, 'r, 'g: 'r, 's>;
+    type Value<'c>;
 
     fn make_cache(res: &Resources) -> Self::Cache;
-    unsafe fn get<'c, 'r, 'g: 'r, 's>(
-        cache: &'c Self::Cache,
-        commands: Commands<'r, 'g, 's>,
-    ) -> Self::Value<'c, 'r, 'g, 's>;
+    unsafe fn get<'c>(cache: &'c Self::Cache, commands: Commands<'c>) -> Self::Value<'c>;
 }
 
 macro_rules! impl_injected {
@@ -125,7 +122,7 @@ macro_rules! impl_injected {
         impl<$($t: SystemArg),*> SystemArgsTuple for ($($t),*)
         {
             type Cache = ($(<$t as SystemArg>::Cache),*);
-            type Value<'c, 'r, 'g: 'r, 's> = ($(<$t as SystemArg>::Value<'c, 'r, 'g, 's>),*);
+            type Value<'c> = ($(<$t as SystemArg>::Value<'c>),*);
 
             fn make_cache(res: &Resources) -> Self::Cache {
                 const { check_borrows([$(TypeId::of::<<$t as SystemArg>::Borrow>()),*]); }
@@ -133,7 +130,7 @@ macro_rules! impl_injected {
             }
 
             #[allow(non_snake_case)]
-            unsafe fn get<'c, 'r, 'g: 'r, 's>(cache: &'c Self::Cache, commands: Commands<'r, 'g, 's>) -> Self::Value<'c, 'r, 'g, 's> {
+            unsafe fn get<'c>(cache: &'c Self::Cache, commands: Commands<'c>) -> Self::Value<'c> {
                 let mut commands = MaybeUninit::new(commands);
                 let ($($ { concat(_, $t) }),*) = cache;
 
@@ -146,16 +143,13 @@ macro_rules! impl_injected {
         impl<F, R: IntoSystemResult, $($t: SystemArg),*> System<fn($($t),*) -> R> for F
         where
             F: Fn($($t),*) -> R,
-            F: for<'a> Fn($(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
+            F: for<'a> Fn($(<$t as SystemArg>::Value<'a>),*) -> R,
         {
             type Args = ($($t),*);
             type Event = ();
 
             #[allow(non_snake_case)]
-            fn call<'r, 'g: 'r>(&self, _: &(), args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
-                // fuck you, compiler
-                #[allow(clippy::useless_transmute)]
-                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+            fn call(&self, _: &(), args: <Self::Args as SystemArgsTuple>::Value<'_>) -> SystemResult {
                 let ($($ { concat(_, $t) }),*) = args;
                 self($($ { concat(_, $t) }),*).into_system_result()
             }
@@ -164,16 +158,13 @@ macro_rules! impl_injected {
         impl<F, R: IntoSystemResult, E, $($t: SystemArg),*> System<fn(&E, $($t),*) -> R> for F
         where
             F: Fn(&E, $($t),*) -> R,
-            F: for<'a> Fn(&E, $(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
+            F: for<'a> Fn(&E, $(<$t as SystemArg>::Value<'a>),*) -> R,
         {
             type Args = ($($t),*);
             type Event = E;
 
             #[allow(non_snake_case)]
-            fn call<'r, 'g: 'r>(&self, event: &E, args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
-                // fuck you, compiler
-                #[allow(clippy::useless_transmute)]
-                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+            fn call(&self, event: &E, args: <Self::Args as SystemArgsTuple>::Value<'_>) -> SystemResult {
                 let ($($ { concat(_, $t) }),*) = args;
                 self(event, $($ { concat(_, $t) }),*).into_system_result()
             }
@@ -182,15 +173,12 @@ macro_rules! impl_injected {
         impl<F, R: IntoSystemResult, $($t: SystemArg),*> Command<fn($($t),*) -> R> for F
         where
             F: FnOnce($($t),*) -> R,
-            F: for<'a> FnOnce($(<$t as SystemArg>::Value<'_, 'a, 'a, '_>),*) -> R,
+            F: for<'a> FnOnce($(<$t as SystemArg>::Value<'a>),*) -> R,
         {
             type Args = ($($t),*);
 
             #[allow(non_snake_case)]
-            fn call<'r, 'g: 'r>(self, args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>) -> SystemResult {
-                // fuck you, compiler
-                #[allow(clippy::useless_transmute)]
-                let args: <Self::Args as SystemArgsTuple>::Value<'_, 'g, 'g, '_> = unsafe { mem::transmute(args) };
+            fn call(self, args: <Self::Args as SystemArgsTuple>::Value<'_>) -> SystemResult {
                 let ($($ { concat(_, $t) }),*) = args;
                 self($($ { concat(_, $t) }),*).into_system_result()
             }

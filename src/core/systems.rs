@@ -20,10 +20,10 @@ pub trait System<M> {
     type Args: SystemArgsTuple;
     type Event;
 
-    fn call<'r, 'g: 'r>(
+    fn call(
         &self,
         event: &Self::Event,
-        args: <Self::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>,
+        args: <Self::Args as SystemArgsTuple>::Value<'_>,
     ) -> SystemResult;
 
     fn into_system(self, res: &Resources) -> SystemRecord
@@ -56,10 +56,10 @@ where
     type Args = S::Args;
     type Event = S::Event;
 
-    fn call<'r, 'g: 'r>(
+    fn call(
         &self,
         event: &S::Event,
-        args: <S::Args as SystemArgsTuple>::Value<'_, 'r, 'g, '_>,
+        args: <S::Args as SystemArgsTuple>::Value<'_>,
     ) -> SystemResult {
         self.0.call(event, args)
     }
@@ -190,7 +190,7 @@ pub trait CallableListener<E> {
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn call<'r, 'g, 's>(&self, event: &E, recorder: Commands<'r, 'g, 's>) -> SystemResult;
+    unsafe fn call(&self, event: &E, recorder: Commands<'_>) -> SystemResult;
 }
 
 trait ActivableListener {
@@ -204,19 +204,11 @@ pub(super) trait Listener: 'static {
     /// # Safety
     /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
     /// So they must not be borrowed, when calling this function.
-    unsafe fn call<'r, 'g, 's>(
-        &self,
-        event: &Self::Event,
-        recorder: Commands<'r, 'g, 's>,
-    ) -> SystemResult;
+    unsafe fn call(&self, event: &Self::Event, recorder: Commands<'_>) -> SystemResult;
 }
 
 impl<L: Listener> CallableListener<L::Event> for L {
-    unsafe fn call<'r, 'g, 's>(
-        &self,
-        event: &L::Event,
-        recorder: Commands<'r, 'g, 's>,
-    ) -> SystemResult {
+    unsafe fn call(&self, event: &L::Event, recorder: Commands<'_>) -> SystemResult {
         unsafe { Listener::call(self, event, recorder) }
     }
 }
@@ -257,11 +249,7 @@ struct FnListener<S: System<M>, M> {
 impl<S: System<M> + 'static, M: 'static> Listener for FnListener<S, M> {
     type Event = S::Event;
 
-    unsafe fn call<'r, 'g, 's>(
-        &self,
-        event: &Self::Event,
-        recorder: Commands<'r, 'g, 's>,
-    ) -> SystemResult {
+    unsafe fn call(&self, event: &Self::Event, recorder: Commands<'_>) -> SystemResult {
         let args = unsafe { S::Args::get(&self.cache, recorder) };
         self.system.call(event, args)
     }
@@ -304,6 +292,14 @@ impl<E> Listeners<E> {
 
 pub struct ListenersIter<'a, E> {
     inner: slice::Iter<'a, (i32, Rc<dyn CallableListener<E>>)>,
+}
+
+impl<E> Default for ListenersIter<'static, E> {
+    fn default() -> Self {
+        ListenersIter {
+            inner: slice::Iter::default(),
+        }
+    }
 }
 
 impl<'a, E> Iterator for ListenersIter<'a, E> {
