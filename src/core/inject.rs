@@ -1,13 +1,10 @@
-#![allow(future_incompatible)]
-
 use crate::core::{
     execution::{Command, Commands},
     resources::{ResCell, Resources},
-    systems::{Listener, System, SystemResult},
+    systems::{System, SystemResult},
 };
 use std::{
     any::TypeId,
-    marker::PhantomData,
     mem,
     mem::MaybeUninit,
     ops::{Deref, DerefMut},
@@ -118,7 +115,7 @@ pub trait SystemArgsTuple {
 
 macro_rules! impl_injected {
     ($($t:ident),*) => {
-        #[allow(clippy::unused_unit)]
+        #[allow(unused, clippy::unused_unit)]
         impl<$($t: SystemArg),*> SystemArgsTuple for ($($t),*)
         {
             type Cache = ($(<$t as SystemArg>::Cache),*);
@@ -140,6 +137,7 @@ macro_rules! impl_injected {
             }
         }
 
+        #[allow(unused_parens)]
         impl<F, R: IntoSystemResult, $($t: SystemArg),*> System<fn($($t),*) -> R> for F
         where
             F: Fn($($t),*) -> R,
@@ -155,6 +153,7 @@ macro_rules! impl_injected {
             }
         }
 
+        #[allow(unused_parens)]
         impl<F, R: IntoSystemResult, E, $($t: SystemArg),*> System<fn(&E, $($t),*) -> R> for F
         where
             F: Fn(&E, $($t),*) -> R,
@@ -170,6 +169,7 @@ macro_rules! impl_injected {
             }
         }
 
+        #[allow(unused_parens)]
         impl<F, R: IntoSystemResult, $($t: SystemArg),*> Command<fn($($t),*) -> R> for F
         where
             F: FnOnce($($t),*) -> R,

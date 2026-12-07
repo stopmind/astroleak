@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use crate::core::{Commands, Game, Res, System, SystemResult, run_game_sync};
-use std::{cell::RefCell, ops::Deref, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 enum State {
     Event1,
@@ -24,13 +24,13 @@ enum Record {
 
 type Records = Rc<RefCell<Vec<Record>>>;
 
-fn init_system(_: &Init, mut cmd: Commands, mut records: Res<Records>) -> SystemResult {
+fn init_system(_: &Init, mut cmd: Commands, records: Res<Records>) -> SystemResult {
     records.borrow_mut().push(Record::Init);
     cmd.module(|game: &mut Game| {
         game.enable_group(Group)
             .add_system(
                 10,
-                (|event: &Event, mut cmd: Commands, mut records: Res<Records>| {
+                (|event: &Event, mut cmd: Commands, records: Res<Records>| {
                     cmd.disable_group(Group);
                     records.borrow_mut().push(Record::Event(10, event.0));
                     Ok(())
@@ -39,7 +39,7 @@ fn init_system(_: &Init, mut cmd: Commands, mut records: Res<Records>) -> System
             )
             .add_system(
                 -10,
-                (|event: &Event, mut records: Res<Records>| {
+                (|event: &Event, records: Res<Records>| {
                     records.borrow_mut().push(Record::Event(-10, event.0));
                     Ok(())
                 })
@@ -58,12 +58,12 @@ fn systems() {
             game.add_resource(records.clone())
                 .add_resource(State::Event1)
                 .add_system(0, init_system)
-                .add_system(0, |event: &Event, mut records: Res<Records>| {
+                .add_system(0, |event: &Event, records: Res<Records>| {
                     records.borrow_mut().push(Record::Event(0, event.0));
                     Ok(())
                 });
         },
-        |mut cmd: Commands, mut state: Res<State>, records: Res<Records>| -> SystemResult {
+        |mut cmd: Commands, mut state: Res<State>| -> SystemResult {
             use State::*;
             *state = match *state {
                 Event1 => {

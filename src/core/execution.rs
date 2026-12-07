@@ -4,9 +4,8 @@ use crate::core::{
     resources::Resources,
     systems::{ListenersIter, SystemResult},
 };
-use log::{error, info};
+use log::error;
 use macroquad::window::next_frame;
-use noise::Cache;
 use std::{
     any::{Any, TypeId, type_name},
     collections::{BTreeMap, VecDeque, btree_map::Entry},
@@ -60,7 +59,6 @@ where
                 let args = unsafe { <F::Args as SystemArgsTuple>::get(cache, recorder) };
                 (*self).0.call(args)
             }
-            _ => unreachable!(),
         }
     }
 }
@@ -165,7 +163,7 @@ impl<'g> Task<'g> {
         use TaskAction::*;
 
         loop {
-            if let Some(command) = self.commands.next() {
+            for command in &mut self.commands {
                 match command {
                     CommandRecord::Event(executor) => {
                         if let Some(task) = executor.into_task(game) {
@@ -186,8 +184,7 @@ impl<'g> Task<'g> {
                 }
             } else if let Some(action) = self.action.take() {
                 let mut commands = vec![];
-                let mut recorder = Commands {
-                    game,
+                let recorder = Commands {
                     state,
                     commands: &mut commands,
                 };
@@ -249,7 +246,6 @@ impl<'a, E: 'static> DynEventExecutor for EventExecutor<'a, E> {
                 listener.call(
                     &self.event,
                     Commands {
-                        game,
                         state,
                         commands: &mut commands,
                     },
@@ -261,16 +257,15 @@ impl<'a, E: 'static> DynEventExecutor for EventExecutor<'a, E> {
                     "error occurred while processing event {}: {err}",
                     type_name::<E>()
                 ),
-                _ => (),
             };
         }
 
         None
     }
 
-    fn into_task(mut self: Box<Self>, game: &'_ Game) -> Option<Task<'_>> {
+    fn into_task(self: Box<Self>, game: &'_ Game) -> Option<Task<'_>> {
         game.systems.get_listeners::<E>().map(move |listeners| {
-            let mut this = Box::map(self, |this| EventExecutor {
+            let this = Box::map(self, |this| EventExecutor {
                 event: this.event,
                 listeners,
             });
@@ -285,7 +280,6 @@ enum CommandRecord {
 }
 
 pub struct Commands<'a> {
-    game: &'a Game,
     state: &'a mut ExecutionState,
     commands: &'a mut Vec<CommandRecord>,
 }
