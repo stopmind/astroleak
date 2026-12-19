@@ -28,15 +28,21 @@ pub struct Resources {
 }
 
 impl Resources {
-    pub(super) fn push<R: 'static>(&mut self, res: R) {
+    pub fn push<R: 'static>(&mut self, res: R) {
         self.map
             .insert(TypeId::of::<R>(), Rc::new(ResCell::new(res)));
     }
 
-    pub(super) fn get<R: 'static>(&self) -> Option<Rc<ResCell<R>>> {
+    pub fn get<R: 'static>(&self) -> Option<Rc<ResCell<R>>> {
         self.map
             .get(&TypeId::of::<R>())
             .map(|t| t.clone().downcast().unwrap())
+    }
+
+    pub fn get_ref<R: 'static>(&self) -> Option<&ResCell<R>> {
+        self.map
+            .get(&TypeId::of::<R>())
+            .map(|t| t.as_ref().downcast_ref().unwrap())
     }
 
     pub(super) fn get_or_panic<R: 'static>(&self) -> Rc<ResCell<R>> {

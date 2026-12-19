@@ -5,28 +5,18 @@
 #![allow(unused)]
 
 use crate::{
-    core::{Commands, Game, run_game},
+    client::run_game_client,
+    core::{Commands, Game},
     render::{Draw, RenderModule},
 };
+use glam::uvec2;
 use log::LevelFilter;
-use macroquad::{color::*, shapes::draw_rectangle, window::clear_background};
 
+mod client;
 mod core;
 mod render;
 
-struct Update;
-
-#[macroquad::main("astroleak")]
-async fn main() {
+fn main() {
     stop_log::init(None, LevelFilter::Info);
-    run_game(
-        |game: &mut Game| {
-            game.add_module(RenderModule);
-        },
-        |mut cmd: Commands| {
-            cmd.event(Update);
-            cmd.command(render::do_draw);
-        },
-    )
-    .await;
+    run_game_client();
 }

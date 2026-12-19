@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::core::{Commands, Game, Res, System, SystemResult, run_game_sync};
+use crate::core::{Commands, Executor, Game, Res, System, SystemResult};
 use std::{cell::RefCell, rc::Rc};
 
 enum State {
@@ -49,47 +49,50 @@ fn init_system(_: &Init, mut cmd: Commands, records: Res<Records>) -> SystemResu
     Ok(())
 }
 
+fn frame_command(mut cmd: Commands, mut state: Res<State>) -> SystemResult {
+    use State::*;
+    *state = match *state {
+        Event1 => {
+            cmd.event(Event(1));
+            Initialization
+        }
+        Initialization => {
+            cmd.event(Init);
+            Event2
+        }
+        Event2 => {
+            cmd.event(Event(2));
+            Event3
+        }
+        Event3 => {
+            cmd.event(Event(3));
+            cmd.shutdown();
+            Finish
+        }
+        Finish => {
+            panic!("execution after shutdown!");
+        }
+    };
+    Ok(())
+}
+
 #[test]
 fn systems() {
     let records = Records::default();
+    let mut executor = Executor::new(|game: &mut Game| {
+        game.add_resource(records.clone())
+            .add_resource(State::Event1)
+            .add_system(0, init_system)
+            .add_system(0, |event: &Event, records: Res<Records>| {
+                records.borrow_mut().push(Record::Event(0, event.0));
+                Ok(())
+            });
+    });
 
-    run_game_sync(
-        |game: &mut Game| {
-            game.add_resource(records.clone())
-                .add_resource(State::Event1)
-                .add_system(0, init_system)
-                .add_system(0, |event: &Event, records: Res<Records>| {
-                    records.borrow_mut().push(Record::Event(0, event.0));
-                    Ok(())
-                });
-        },
-        |mut cmd: Commands, mut state: Res<State>| -> SystemResult {
-            use State::*;
-            *state = match *state {
-                Event1 => {
-                    cmd.event(Event(1));
-                    Initialization
-                }
-                Initialization => {
-                    cmd.event(Init);
-                    Event2
-                }
-                Event2 => {
-                    cmd.event(Event(2));
-                    Event3
-                }
-                Event3 => {
-                    cmd.event(Event(3));
-                    cmd.shutdown();
-                    Finish
-                }
-                Finish => {
-                    panic!("execution after shutdown!");
-                }
-            };
-            Ok(())
-        },
-    );
+    while !executor.shutdown_requested() {
+        executor.prepare_frame();
+        executor.run_command(frame_command);
+    }
 
     assert_eq!(
         records.borrow().as_slice(),

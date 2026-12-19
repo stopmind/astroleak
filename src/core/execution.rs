@@ -5,7 +5,6 @@ use crate::core::{
     systems::{ListenersIter, SystemResult},
 };
 use log::error;
-use macroquad::window::next_frame;
 use std::{
     any::{Any, TypeId, type_name},
     collections::{BTreeMap, VecDeque, btree_map::Entry},
@@ -63,25 +62,19 @@ where
     }
 }
 
-struct Executor<F: System<M>, M> {
+pub struct Executor {
     game: Game,
-    frame: F,
-    frame_cache: <<F as System<M>>::Args as SystemArgsTuple>::Cache,
     commands_cache: CommandsCache,
     state: ExecutionState,
 }
 
-impl<F: System<M, Event = ()>, M> Executor<F, M> {
-    fn new(base: impl GameModule, frame: F) -> Self {
+impl Executor {
+    pub fn new(base: impl GameModule) -> Self {
         let mut game = Game::default();
         game.add_module(base);
 
-        let frame_cache = <F::Args as SystemArgsTuple>::make_cache(&game.resources);
-
         Self {
             game,
-            frame,
-            frame_cache,
             commands_cache: CommandsCache::new(),
             state: ExecutionState {
                 shutdown: false,
@@ -90,47 +83,51 @@ impl<F: System<M, Event = ()>, M> Executor<F, M> {
         }
     }
 
-    fn run_frame(&mut self) -> bool {
+    pub fn shutdown(&mut self) {
+        self.state.shutdown = true;
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        self.state.shutdown
+    }
+
+    pub fn prepare_frame(&mut self) {
         for module in self.state.modules_queue.drain(..) {
             module(&mut self.game);
         }
+    }
 
-        let mut tasks = vec![];
-
-        tasks.push(Task::from_action(TaskAction::Frame));
+    fn run_task<F>(&mut self, task_fn: F)
+    where
+        F: for<'g> FnOnce(&'g Game) -> Option<Task<'g>>,
+    {
+        let Some(task) = task_fn(&self.game) else {
+            return;
+        };
+        let mut tasks = vec![task];
 
         while let Some(task) = tasks.last_mut() {
-            match unsafe {
-                task.run::<F, M>(
-                    &self.game,
-                    &mut self.commands_cache,
-                    &self.frame,
-                    &self.frame_cache,
-                    &mut self.state,
-                )
-            } {
+            match unsafe { task.run(&self.game, &mut self.commands_cache, &mut self.state) } {
                 Some(new_task) => tasks.push(new_task),
                 None => {
                     tasks.pop();
                 }
             };
         }
-
-        !self.state.shutdown
     }
-}
 
-pub async fn run_game<F: System<M, Event = ()>, M>(base: impl GameModule, frame: F) {
-    let mut executor = Executor::new(base, frame);
-
-    while executor.run_frame() {
-        next_frame().await;
+    pub fn run_event<E: 'static>(&mut self, event: E) {
+        self.run_task(|game| {
+            EventExecutor::from_event_prepared(game, event)
+                .map(|executor| Task::from_action(TaskAction::Event(Box::new(executor))))
+        })
     }
-}
 
-pub fn run_game_sync<F: System<M, Event = ()>, M>(base: impl GameModule, frame: F) {
-    let mut executor = Executor::new(base, frame);
-    while executor.run_frame() {}
+    pub fn run_command<M: 'static>(&mut self, command: impl Command<M> + 'static) {
+        let command = Box::new(SpecializedFnCommand(command, PhantomData));
+        let task = Task::from_action(TaskAction::FnCommand(command));
+        self.run_task(|_| Some(task))
+    }
 }
 
 struct ExecutionState {
@@ -152,12 +149,10 @@ impl<'g> Task<'g> {
         }
     }
 
-    unsafe fn run<'s, F: System<M, Event = ()>, M>(
+    unsafe fn run<'s>(
         &mut self,
         game: &'g Game,
         cache: &mut CommandsCache,
-        frame_fn: &F,
-        frame_fn_cache: &<F::Args as SystemArgsTuple>::Cache,
         state: &'s mut ExecutionState,
     ) -> Option<Task<'g>> {
         use TaskAction::*;
@@ -196,15 +191,6 @@ impl<'g> Task<'g> {
                             Err(err) => error!("failed to execute command: {err}"),
                         }
                     }
-                    Frame => {
-                        let args =
-                            unsafe { <F::Args as SystemArgsTuple>::get(frame_fn_cache, recorder) };
-                        let res = F::call(frame_fn, &(), args);
-                        match res {
-                            Ok(_) => self.commands = commands.into_iter(),
-                            Err(err) => error!("failed to execute frame: {err}"),
-                        }
-                    }
                     _ => unreachable!(),
                 }
             } else {
@@ -219,7 +205,6 @@ impl<'g> Task<'g> {
 enum TaskAction<'a> {
     Event(Box<dyn DynEventExecutor + 'a>),
     FnCommand(Box<dyn DynFnCommand>),
-    Frame,
 }
 
 trait DynEventExecutor {
@@ -232,6 +217,21 @@ trait DynEventExecutor {
 struct EventExecutor<'a, E> {
     event: E,
     listeners: ListenersIter<'a, E>,
+}
+
+impl<E: 'static> EventExecutor<'_, E> {
+    fn from_event(event: E) -> EventExecutor<'static, E> {
+        EventExecutor {
+            event,
+            listeners: ListenersIter::default(),
+        }
+    }
+
+    fn from_event_prepared(game: &Game, event: E) -> Option<EventExecutor<'_, E>> {
+        game.systems
+            .get_listeners()
+            .map(|listeners| EventExecutor { event, listeners })
+    }
 }
 
 impl<'a, E: 'static> DynEventExecutor for EventExecutor<'a, E> {
@@ -308,10 +308,7 @@ impl Commands<'_> {
     }
 
     pub fn event(&mut self, event: impl Any) {
-        let executor = EventExecutor {
-            listeners: ListenersIter::default(),
-            event,
-        };
+        let executor = EventExecutor::from_event(event);
         self.commands.push(CommandRecord::Event(Box::new(executor)));
     }
 

@@ -5,13 +5,22 @@ edition = "2024"
 
 [dependencies]
 log = "0.4.34"
-noise = "0.9.0"
 thiserror = "2.0.21"
-anyhow = "1.0.104"
+winit = "0.30.13"
+pollster = "1.0.3"
 
-[dependencies.macroquad]
-version = "0.4.16"
-features = ["log-rs"]
+[dependencies.bytemuck]
+version = "1.25.2"
+features = ["derive"]
+
+[dependencies.glam]
+version = "0.31.1"
+features = ["bytemuck"]
+
+[dependencies.wgpu]
+version = "31.0.1"
+default-features = false
+features = ["std", "vulkan", "wgsl"]
 
 [dependencies.stop-log]
 git = "https://github.com/stopmind/stop-log"
@@ -19,3 +28,7 @@ git = "https://github.com/stopmind/stop-log"
 [profile.dev]
 debug = 2
 opt-level = 0
+
+[profile.release]
+lto = true
+codegen-units = 1

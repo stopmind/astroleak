@@ -7,7 +7,7 @@ mod resources;
 mod systems;
 mod tests;
 
-pub use execution::{Command, Commands, run_game, run_game_sync};
+pub use execution::{Command, Commands, Executor};
 pub use inject::{Res, SystemArg, SystemArgsTuple};
 pub use systems::{System, SystemResult};
 

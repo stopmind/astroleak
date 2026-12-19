@@ -188,10 +188,10 @@ macro_rules! impl_injected {
 
 impl_injected!();
 impl_injected!(A1);
-impl_injected!(A1, A);
-impl_injected!(A1, A, A3);
-impl_injected!(A1, A, A3, A4);
-impl_injected!(A1, A, A3, A4, A5);
-impl_injected!(A1, A, A3, A4, A5, A6);
-impl_injected!(A1, A, A3, A4, A5, A6, A8);
-impl_injected!(A1, A, A3, A4, A5, A6, A8, A9);
+impl_injected!(A1, A2);
+impl_injected!(A1, A2, A3);
+impl_injected!(A1, A2, A3, A4);
+impl_injected!(A1, A2, A3, A4, A5);
+impl_injected!(A1, A2, A3, A4, A5, A6);
+impl_injected!(A1, A2, A3, A4, A5, A6, A8);
+impl_injected!(A1, A2, A3, A4, A5, A6, A8, A9);

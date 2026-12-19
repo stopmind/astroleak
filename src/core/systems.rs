@@ -188,7 +188,7 @@ impl Systems {
 
 pub trait CallableListener<E> {
     /// # Safety
-    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
+    /// Listener can borrow resources that was provided in `System::into_system()`.
     /// So they must not be borrowed, when calling this function.
     unsafe fn call(&self, event: &E, recorder: Commands<'_>) -> SystemResult;
 }
@@ -202,7 +202,7 @@ pub(super) trait Listener: 'static {
     type Event;
 
     /// # Safety
-    /// Listener can borrow resources that was provided in `IntoSystem::into_system()`.
+    /// Listener can borrow resources that was provided in `System::into_system()`.
     /// So they must not be borrowed, when calling this function.
     unsafe fn call(&self, event: &Self::Event, recorder: Commands<'_>) -> SystemResult;
 }
