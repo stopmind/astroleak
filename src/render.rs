@@ -7,13 +7,14 @@
 //! ```
 
 use crate::{
-    client::{Update, WindowResize},
+    client::{Clock, Update, WindowResize},
     core::{Commands, Game, GameModule, Res},
+    input::Input,
 };
 use glam::*;
 use log::warn;
 use std::sync::Arc;
-use winit::window::Window;
+use winit::{keyboard::KeyCode::ShiftLeft, window::Window};
 
 pub struct RenderModule {
     pub window: Window,
@@ -224,28 +225,27 @@ impl GlobalCamera {
     }
 }
 
-fn free_camera(_: &Update, mut global: Res<GlobalCamera>) {
-    /*
-    use macroquad::input::KeyCode::*;
+fn free_camera(_: &Update, mut global: Res<GlobalCamera>, clock: Res<Clock>, input: Res<Input>) {
+    use crate::input::KeyCode::*;
 
     const SPEED: f32 = 6.;
     const DELTA_TO_RAD: f32 = 0.4;
     const RAD: f32 = std::f32::consts::PI / 180.;
 
-    let dt = get_frame_time();
+    let dt = clock.delta_time();
     let mut camera = global.camera;
 
     let mut move_vec = Vec3::ZERO;
-    if is_key_down(W) {
+    if input.is_key_down(KeyW) {
         move_vec += Vec3::Z
     }
-    if is_key_down(S) {
+    if input.is_key_down(KeyS) {
         move_vec -= Vec3::Z
     }
-    if is_key_down(A) {
+    if input.is_key_down(KeyA) {
         move_vec -= Vec3::X
     }
-    if is_key_down(D) {
+    if input.is_key_down(KeyD) {
         move_vec += Vec3::X
     }
 
@@ -254,21 +254,18 @@ fn free_camera(_: &Update, mut global: Res<GlobalCamera>) {
     }
 
     let mut y_move = 0.;
-    if is_key_down(LeftShift) {
+    if input.is_key_down(ShiftLeft) {
         y_move -= 1.
     }
-    if is_key_down(Space) {
+    if input.is_key_down(Space) {
         y_move += 1.
     }
     camera.pos.y += y_move * SPEED * dt;
 
-    set_cursor_grab(true);
-    show_mouse(false);
-    let mouse_delta = mouse_delta_position();
+    let mouse_delta = input.mouse_delta_pos();
     camera.rotation.y += mouse_delta.x * DELTA_TO_RAD;
     camera.rotation.x += mouse_delta.y * DELTA_TO_RAD;
     camera.rotation.x = camera.rotation.x.clamp(-85. * RAD, 85. * RAD);
 
     global.set(camera);
-    */
 }

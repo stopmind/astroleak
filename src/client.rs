@@ -1,14 +1,17 @@
 use crate::{
-    core::{Executor, Game, GameModule, Res},
+    core::{Commands, Executor, Game, GameModule, Res},
+    input,
+    input::{InputModule, KeyPressed, KeyReleased, MouseMoved},
     render::{Draw, RenderModule, do_draw},
 };
-use glam::{UVec2, uvec2};
-use std::{mem, sync::Arc};
+use glam::{UVec2, uvec2, vec2};
+use std::{mem, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::WindowEvent,
+    event::{ElementState, KeyEvent, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::PhysicalKey,
     window::{Window, WindowAttributes, WindowId},
 };
 
@@ -24,6 +27,30 @@ pub fn run_game_client() {
     let mut state = AppState::Uninitialized;
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut state);
+}
+
+pub struct Clock {
+    last_update: Instant,
+    delta_time: f32,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            last_update: Instant::now(),
+            delta_time: 0.0,
+        }
+    }
+
+    fn update(&mut self) {
+        let now = Instant::now();
+        self.delta_time = now.duration_since(self.last_update).as_secs_f32();
+        self.last_update = now;
+    }
+
+    pub fn delta_time(&self) -> f32 {
+        self.delta_time
+    }
 }
 
 enum AppState {
@@ -65,6 +92,21 @@ impl ApplicationHandler for AppState {
                 executor.run_event(WindowResize(uvec2(size.width, size.height)))
             }
             WindowEvent::CloseRequested => executor.shutdown(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state,
+                        physical_key: PhysicalKey::Code(key),
+                        ..
+                    },
+                ..
+            } => match state {
+                ElementState::Pressed => executor.run_event(KeyPressed(key)),
+                ElementState::Released => executor.run_event(KeyReleased(key)),
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                executor.run_event(MouseMoved(vec2(position.x as _, position.y as _)))
+            }
             _ => {}
         }
     }
@@ -74,13 +116,18 @@ impl ApplicationHandler for AppState {
             return;
         };
 
-        executor.run_event(Update);
-        executor.run_command(do_draw);
-
+        executor.run_command(do_frame);
         if executor.shutdown_requested() {
             event_loop.exit();
         }
     }
+}
+
+fn do_frame(mut cmd: Commands, mut clock: Res<Clock>) {
+    clock.update();
+    cmd.event(Update);
+    cmd.command(do_draw);
+    cmd.command(input::end_frame)
 }
 
 struct ClientModule {
@@ -89,8 +136,11 @@ struct ClientModule {
 
 impl GameModule for ClientModule {
     fn setup(self, game: &mut Game) {
-        game.add_module(RenderModule {
+        let render = RenderModule {
             window: self.window,
-        });
+        };
+        game.add_resource(Clock::new())
+            .add_module(InputModule)
+            .add_module(render);
     }
 }

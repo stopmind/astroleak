@@ -14,6 +14,7 @@ use log::LevelFilter;
 
 mod client;
 mod core;
+mod input;
 mod render;
 
 fn main() {
