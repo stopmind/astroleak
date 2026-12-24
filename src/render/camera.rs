@@ -1,8 +1,10 @@
-use glam::{vec3, Mat4, Quat, Vec2, Vec3, vec2};
-use crate::client::{Clock, Update, WindowResize};
-use crate::core::Res;
-use crate::input::Input;
-use crate::render::{utils, Render};
+use crate::{
+    client::{Clock, Update, WindowResize},
+    core::Res,
+    input::Input,
+};
+use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+use std::mem;
 
 /// All angles uses radians.
 /// Rotation is clockwise, axis applied in order: Y, X,
@@ -18,8 +20,7 @@ pub struct Camera {
 impl Camera {
     fn matrix(&self, ratio: f32) -> Mat4 {
         let dir = self.rotation_quat() * Vec3::Z;
-        Mat4::perspective_lh(self.fov, ratio, 0.1, 100.)
-            * Mat4::look_to_lh(self.pos, dir, Vec3::Y)
+        Mat4::perspective_lh(self.fov, ratio, 0.1, 100.) * Mat4::look_to_lh(self.pos, dir, Vec3::Y)
     }
 
     pub fn rotation_quat(&self) -> Quat {
@@ -67,8 +68,8 @@ impl GlobalCamera {
         self.ratio = size.x / size.y;
     }
 
-    pub(super) fn updated(&self) -> bool {
-        self.updated
+    pub(super) fn updated(&mut self) -> bool {
+        mem::replace(&mut self.updated, false)
     }
 
     pub(super) fn matrix(&self) -> Mat4 {
@@ -76,8 +77,12 @@ impl GlobalCamera {
     }
 }
 
-
-pub(super) fn free_camera(_: &Update, mut global: Res<GlobalCamera>, clock: Res<Clock>, input: Res<Input>) {
+pub(super) fn free_camera(
+    _: &Update,
+    mut global: Res<GlobalCamera>,
+    clock: Res<Clock>,
+    input: Res<Input>,
+) {
     use crate::input::KeyCode::*;
 
     const SPEED: f32 = 6.;
@@ -116,7 +121,10 @@ pub(super) fn free_camera(_: &Update, mut global: Res<GlobalCamera>, clock: Res<
     let mouse_delta = input.mouse_delta_pos();
     camera.rotation.y += mouse_delta.x * DELTA_TO_RAD;
     camera.rotation.x += mouse_delta.y * DELTA_TO_RAD;
-    camera.rotation.x = camera.rotation.x.clamp(-85f32.to_radians(), 85f32.to_radians());
+    camera.rotation.x = camera
+        .rotation
+        .x
+        .clamp(-85f32.to_radians(), 85f32.to_radians());
 
     global.set(camera);
 }

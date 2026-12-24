@@ -2,10 +2,10 @@ use crate::{
     core::{Commands, Executor, Game, GameModule, Res},
     input,
     input::{InputModule, KeyPressed, KeyReleased, MouseMoved},
-    render::{Draw, RenderModule, do_draw},
+    render::{Canvas, Color, Draw2D, RenderModule, do_draw},
 };
-use glam::{UVec2, uvec2, vec2};
-use std::{mem, sync::Arc, time::Instant};
+use glam::{UVec2, Vec2, uvec2, vec2};
+use std::time::Instant;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -26,7 +26,7 @@ pub fn run_game_client() {
 
     let mut state = AppState::Uninitialized;
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut state);
+    let _ = event_loop.run_app(&mut state);
 }
 
 pub struct Clock {
@@ -141,6 +141,17 @@ impl GameModule for ClientModule {
         };
         game.add_resource(Clock::new())
             .add_module(InputModule)
-            .add_module(render);
+            .add_module(render)
+            .add_system(0, draw_test_scene_2d);
     }
+}
+
+fn draw_test_scene_2d(_: &Draw2D, mut canvas: Res<Canvas>) {
+    canvas.draw(
+        Vec2::ZERO,
+        Vec2::ZERO,
+        Vec2::ONE * 5.,
+        vec2(200.0, 10.0),
+        Color::from_u8(255, 0, 0, 255),
+    );
 }

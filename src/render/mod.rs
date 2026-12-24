@@ -6,22 +6,31 @@
 //! |/______X
 //! ```
 
-mod base;
+mod backend;
 mod camera;
+mod canvas;
+mod color;
+mod render3d;
+mod shaders;
 mod utils;
 
 use crate::{
-    client::{Clock, Update, WindowResize},
+    client::WindowResize,
     core::{Commands, Game, GameModule, Res},
-    input::Input,
+    render::shaders::Shaders,
 };
 use glam::*;
-use log::warn;
-use std::sync::Arc;
-use winit::{keyboard::KeyCode::ShiftLeft, window::Window};
+use log::error;
+use winit::window::Window;
 
-pub use base::Render;
-use crate::render::camera::{free_camera, GlobalCamera, Camera};
+pub use backend::RenderBackend;
+pub use camera::{Camera, GlobalCamera};
+pub use canvas::{Canvas, Vertex2D};
+pub use color::Color;
+pub use render3d::{Render3D, Vertex3D};
+
+pub struct Draw2D;
+pub struct Draw3D;
 
 pub struct RenderModule {
     pub window: Window,
@@ -32,34 +41,49 @@ impl GameModule for RenderModule {
         let size = self.window.inner_size();
         let size = vec2(size.width as f32, size.height as f32);
 
-        game.add_resource(Render::init(self.window))
+        let backend = RenderBackend::init(self.window);
+        let shaders = Shaders::load(backend.device());
+        let render3d = Render3D::new(&backend, &shaders);
+        let canvas = Canvas::new(&backend, &shaders, size);
+
+        game.add_resource(backend)
+            .add_resource(render3d)
+            .add_resource(canvas)
             .add_resource(GlobalCamera::new(size))
-            .add_system(0, free_camera)
+            .add_system(0, camera::free_camera)
             .add_system(0, on_window_resize);
     }
 }
 
-pub struct Draw;
-
 pub fn do_draw(
     mut cmd: Commands,
-    mut render: Res<Render>,
-    mut camera: Res<GlobalCamera>
+    mut backend: Res<RenderBackend>,
+    render3d: Res<Render3D>,
+    mut camera: Res<GlobalCamera>,
 ) {
-    if render.begin_frame() {
+    if let Some(frame) = backend.begin_frame() {
         if camera.updated() {
-            render.set_3d_camera(camera.matrix())
+            render3d.update_matrix(camera.matrix());
         }
-        render.begin_3d();
-        cmd.event(Draw);
-        cmd.command(|mut render: Res<Render>| render.end_frame());
+        render3d.begin(frame);
+        cmd.event(Draw3D);
+        cmd.event(Draw2D);
+        cmd.command(|mut backend: Res<RenderBackend>, mut canvas: Res<Canvas>| {
+            let Some(frame) = backend.frame_mut() else {
+                error!("frame finished earlier than expected!");
+                return;
+            };
+
+            canvas.finish(frame);
+            backend.end_frame()
+        });
     }
 }
 
 fn on_window_resize(
     WindowResize(size): &WindowResize,
-    mut render: Res<Render>,
-    mut camera: Res<GlobalCamera>
+    mut render: Res<RenderBackend>,
+    mut camera: Res<GlobalCamera>,
 ) {
     render.resize(*size);
     camera.on_window_resize(size.as_vec2());

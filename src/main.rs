@@ -2,14 +2,9 @@
 #![feature(const_cmp)]
 #![feature(macro_metavar_expr_concat)]
 #![allow(future_incompatible)]
-#![allow(unused)]
+#![allow(dead_code)]
 
-use crate::{
-    client::run_game_client,
-    core::{Commands, Game},
-    render::{Draw, RenderModule},
-};
-use glam::uvec2;
+use crate::client::run_game_client;
 use log::LevelFilter;
 
 mod client;
