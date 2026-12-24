@@ -1,6 +1,5 @@
 use crate::core::{Game, GameModule, Res};
 use glam::Vec2;
-use winit::event::MouseButton;
 
 pub use winit::keyboard::KeyCode;
 

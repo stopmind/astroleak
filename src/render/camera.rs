@@ -1,9 +1,9 @@
 use crate::{
-    client::{Clock, Update, WindowResize},
+    client::{Clock, Update},
     core::Res,
     input::Input,
 };
-use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use std::mem;
 
 /// All angles uses radians.

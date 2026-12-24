@@ -1,5 +1,5 @@
 use crate::render::{
-    RenderBackend, Vertex2D, backend::Frame, color::Color, shaders::Shaders, utils::buffer_size,
+    RenderBackend, backend::Frame, color::Color, shaders::Shaders, utils::buffer_size,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};

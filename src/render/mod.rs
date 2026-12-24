@@ -24,9 +24,12 @@ use log::error;
 use winit::window::Window;
 
 pub use backend::RenderBackend;
+#[allow(unused_imports)]
 pub use camera::{Camera, GlobalCamera};
+#[allow(unused_imports)]
 pub use canvas::{Canvas, Vertex2D};
 pub use color::Color;
+#[allow(unused_imports)]
 pub use render3d::{Render3D, Vertex3D};
 
 pub struct Draw2D;

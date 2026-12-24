@@ -1,7 +1,5 @@
-use crate::render::{camera::GlobalCamera, utils, utils::buffer_size};
-use glam::{Mat4, UVec2};
+use glam::UVec2;
 use log::warn;
-use wgpu::{include_wgsl, util::DeviceExt};
 use winit::window::Window;
 
 pub struct Frame {

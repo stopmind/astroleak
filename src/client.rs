@@ -79,8 +79,8 @@ impl ApplicationHandler for AppState {
 
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
-        window_id: WindowId,
+        _: &ActiveEventLoop,
+        _: WindowId,
         event: WindowEvent,
     ) {
         let Self::Active { executor } = self else {

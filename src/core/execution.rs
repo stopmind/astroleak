@@ -1,5 +1,5 @@
 use crate::core::{
-    Game, GameModule, System,
+    Game, GameModule,
     inject::SystemArgsTuple,
     resources::Resources,
     systems::{ListenersIter, SystemResult},
@@ -172,7 +172,7 @@ impl<'g> Task<'g> {
             }
 
             if let Some(Event(executor)) = &mut self.action {
-                if let Some(commands) = unsafe { executor.run(game, state) } {
+                if let Some(commands) = unsafe { executor.run(state) } {
                     self.commands = commands.into_iter();
                 } else {
                     self.action = None;
@@ -208,8 +208,7 @@ enum TaskAction<'a> {
 }
 
 trait DynEventExecutor {
-    unsafe fn run(&mut self, game: &Game, state: &mut ExecutionState)
-    -> Option<Vec<CommandRecord>>;
+    unsafe fn run(&mut self, state: &mut ExecutionState) -> Option<Vec<CommandRecord>>;
 
     fn into_task(self: Box<Self>, game: &'_ Game) -> Option<Task<'_>>;
 }
@@ -237,7 +236,6 @@ impl<E: 'static> EventExecutor<'_, E> {
 impl<'a, E: 'static> DynEventExecutor for EventExecutor<'a, E> {
     unsafe fn run(
         &mut self,
-        game: &Game,
         state: &mut ExecutionState,
     ) -> Option<Vec<CommandRecord>> {
         for listener in self.listeners.by_ref() {
