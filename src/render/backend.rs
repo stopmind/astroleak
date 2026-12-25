@@ -1,6 +1,9 @@
 use glam::UVec2;
 use log::warn;
+use wgpu::util::DeviceExt;
 use winit::window::Window;
+use crate::render::Texture;
+use crate::render::texture::{create_texture_bind_group_layout, make_texture_descriptor};
 
 pub struct Frame {
     surface_texture: wgpu::SurfaceTexture,
@@ -24,6 +27,9 @@ pub struct RenderBackend {
 
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    pub(super) texture_bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) empty_texture: Texture,
+    pub(super) sampler: wgpu::Sampler,
 
     frame: Option<Frame>,
 }
@@ -32,9 +38,11 @@ impl RenderBackend {
     pub(super) fn init(window: Window) -> Self {
         let size = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+
         let surface = instance
             .create_surface(window)
             .expect("Failed to create surface");
+
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::None,
             force_fallback_adapter: false,
@@ -49,6 +57,29 @@ impl RenderBackend {
         }))
         .expect("Failed to create device");
 
+        let texture_bind_group_layout = create_texture_bind_group_layout(&device);
+
+        let empty_texture = {
+            let inner = device.create_texture_with_data(
+                &queue,
+                &make_texture_descriptor(UVec2::ONE),
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &[0xFF, 0xFF, 0xFF, 0xFF],
+            );
+            Texture::from_inner(&device, &texture_bind_group_layout, inner)
+        };
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: None,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
         let surface_config = surface
             .get_default_config(&adapter, size.width, size.height)
             .expect("Failed to get surface configuration");
@@ -60,6 +91,9 @@ impl RenderBackend {
             device,
             queue,
             surface_config,
+            texture_bind_group_layout,
+            empty_texture,
+            sampler,
             frame: None,
         }
     }
@@ -106,6 +140,11 @@ impl RenderBackend {
                 multiview_mask: None,
                 cache: None,
             })
+    }
+
+    pub fn create_texture(&self, size: UVec2) -> Texture {
+        let inner = self.device.create_texture(&make_texture_descriptor(size));
+        Texture::from_inner(&self.device, &self.texture_bind_group_layout, inner)
     }
 
     /// returns false if frame skipped

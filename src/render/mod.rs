@@ -13,6 +13,7 @@ mod color;
 mod render3d;
 mod shaders;
 mod utils;
+mod texture;
 
 use crate::{
     client::WindowResize,
@@ -31,6 +32,8 @@ pub use canvas::{Canvas, Vertex2D};
 pub use color::Color;
 #[allow(unused_imports)]
 pub use render3d::{Render3D, Vertex3D};
+#[allow(unused_imports)]
+pub use texture::Texture;
 
 pub struct Draw2D;
 pub struct Draw3D;

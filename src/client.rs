@@ -4,7 +4,7 @@ use crate::{
     input::{InputModule, KeyPressed, KeyReleased, MouseMoved},
     render::{Canvas, Color, Draw2D, RenderModule, do_draw},
 };
-use glam::{UVec2, Vec2, uvec2, vec2};
+use glam::{uvec2, vec2, UVec2, Vec2};
 use std::time::Instant;
 use winit::{
     application::ApplicationHandler,
@@ -118,6 +118,7 @@ impl ApplicationHandler for AppState {
 
         executor.run_command(do_frame);
         if executor.shutdown_requested() {
+            *self = Self::Invalidated;
             event_loop.exit();
         }
     }
@@ -148,6 +149,7 @@ impl GameModule for ClientModule {
 
 fn draw_test_scene_2d(_: &Draw2D, mut canvas: Res<Canvas>) {
     canvas.draw(
+        None,
         Vec2::ZERO,
         Vec2::ZERO,
         Vec2::ONE * 5.,

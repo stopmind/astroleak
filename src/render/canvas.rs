@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
 use std::num::NonZeroU32;
 use wgpu::util::{DeviceExt, StagingBelt};
+use crate::render::texture::Texture;
 
 #[repr(C)]
 #[derive(Pod, Zeroable, Copy, Clone, Default)]
@@ -48,6 +49,7 @@ impl Vertex2D {
 
 struct Batch {
     count: NonZeroU32,
+    texture_bind: Option<wgpu::BindGroup>,
 }
 
 pub struct Canvas {
@@ -58,6 +60,7 @@ pub struct Canvas {
 
     main_bind: wgpu::BindGroup,
     screen_size_buffer: wgpu::Buffer,
+    empty_texture_bind: wgpu::BindGroup
 }
 
 impl Canvas {
@@ -72,21 +75,32 @@ impl Canvas {
         let main_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: None,
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: Some(buffer_size::<Vec2>()),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: Some(buffer_size::<Vec2>()),
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                        count: None,
+                    }
+                ],
             });
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&main_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&main_bind_group_layout),
+                Some(&backend.texture_bind_group_layout)
+            ],
             immediate_size: 0,
         });
         let pipeline = backend.create_render_pipeline(
@@ -106,16 +120,22 @@ impl Canvas {
         let main_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &main_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &screen_size_buffer,
-                    offset: 0,
-                    size: None,
-                }),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &screen_size_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&backend.sampler),
+                }
+            ],
         });
-
+        
         Canvas {
             pipeline,
             staging,
@@ -123,6 +143,7 @@ impl Canvas {
             batches: vec![],
             main_bind,
             screen_size_buffer,
+            empty_texture_bind: backend.empty_texture.bind().clone()
         }
     }
 
@@ -145,6 +166,8 @@ impl Canvas {
                 .unwrap()
                 .copy_from_slice(bytemuck::cast_slice(&self.vertexes[offset..end]));
 
+            let texture_bind = batch.texture_bind.as_ref().unwrap_or(&self.empty_texture_bind);
+            pass.set_bind_group(1, texture_bind, &[]);
             pass.set_vertex_buffer(0, buffer);
             pass.draw(0..batch.count.get(), 0..1);
 
@@ -162,23 +185,28 @@ impl Canvas {
         );
     }
 
-    pub fn draw_vertexes(&mut self, vertexes: impl IntoIterator<Item = Vertex2D>) {
+    pub fn draw_vertexes(&mut self, texture: Option<&Texture>, vertexes: impl IntoIterator<Item = Vertex2D>) {
         let old = self.vertexes.len();
         self.vertexes.extend(vertexes);
         let count = self.vertexes.len() - old;
 
         if let Some(count) = NonZeroU32::new(count as _) {
-            // TODO: check texture
-            if let Some(batch) = self.batches.last_mut() {
+            if let Some(batch) = self.batches.last_mut() && 
+                batch.texture_bind.as_ref() == texture.map(|t| t.bind())
+            {
                 batch.count = batch.count.checked_add(count.get()).unwrap();
             } else {
-                self.batches.push(Batch { count })
+                self.batches.push(Batch {
+                    count,
+                    texture_bind: texture.map(|t| t.bind().clone())
+                })
             }
         }
     }
 
     pub fn draw(
         &mut self,
+        texture: Option<&Texture>,
         src_pos: Vec2,
         src_size: Vec2,
         dest_pos: Vec2,
@@ -195,7 +223,7 @@ impl Canvas {
         let rt_uv = src_pos + src_size.with_y(0.);
         let rb_uv = src_pos + src_size;
 
-        self.draw_vertexes([
+        self.draw_vertexes(texture, [
             Vertex2D::new(lt, lt_uv, color),
             Vertex2D::new(rb, rb_uv, color),
             Vertex2D::new(rt, rt_uv, color),

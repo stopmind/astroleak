@@ -7,7 +7,8 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
-    @location(0) color: vec4f
+    @location(0) color: vec4f,
+    @location(1) uv: vec2f
 }
 
 @group(0) @binding(0) var<uniform> screen_size: vec2f;
@@ -15,6 +16,7 @@ struct VertexOutput {
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
+    out.uv = in.uv;
     out.color = in.color;
 
     let pos = in.pos / screen_size * 2.0 - vec2(1);
